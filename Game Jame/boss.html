@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="UTF-8" />
+<title>Boss Test</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:black; }
+  canvas { display:block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<script>
+// =====================
+// CANVAS
+// =====================
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+const W = 1280, H = 720;
+let scale = 1;
+
+function resize(){
+  const sw = window.innerWidth, sh = window.innerHeight;
+  scale = Math.min(sw/W, sh/H);
+  canvas.width = Math.floor(W*scale);
+  canvas.height = Math.floor(H*scale);
+  ctx.setTransform(scale,0,0,scale,0,0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+// =====================
+// ASSETS (СМЕНЯШ САМО ТУК)
+// =====================
+function loadImage(src){
+  const img = new Image();
+  img.src = src;
+  img.ready = false;
+  img.onload = () => img.ready = true;
+  return img;
+}
+
+const playerImg = loadImage("asset/image/walk1.png"); // ← герой
+const bossImg   = loadImage("asset/image/1boss.png");   // ← бос
+const amuletImg = loadImage("asset/image/mask4.png"); // ← маска / амска
+
+// =====================
+// INPUT
+// =====================
+const keys = {};
+window.addEventListener("keydown", e => keys[e.code] = true);
+window.addEventListener("keyup",   e => keys[e.code] = false);
+
+// =====================
+// WORLD
+// =====================
+const gravity = 0.8;
+const groundY = H - 60;
+
+const platforms = [
+  {x:0, y:groundY, w:W, h:60},
+  {x:0, y:-2000, w:20, h:5000},
+  {x:W-20, y:-2000, w:20, h:5000}
+];
+
+function collide(a,b){
+  return a.x < b.x + b.w &&
+         a.x + a.w > b.x &&
+         a.y < b.y + b.h &&
+         a.y + a.h > b.y;
+}
+function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+
+// =====================
+// PLAYER
+// =====================
+const player = {
+  x:120, y:groundY-90,
+  w:50, h:90,
+  vx:0, vy:0,
+  speed:6,
+  jump:15,
+  onGround:false,
+  facing:1,
+  hp:5
+};
+
+const playerBullets = [];
+let shootCd = 0;
+
+// =====================
+// BOSS
+// =====================
+const boss = {
+  x:900, y:groundY-160,
+  w:140, h:160,
+  vx:0, vy:0,
+  speed:3.5,
+  hp:10,
+  alive:true,
+  stopDistance:220,
+  cooldown:0
+};
+
+const bossBullets = [];
+
+// =====================
+// AMULET
+// =====================
+const amulet = {
+  active:false,
+  x:0, y:0,
+  w:36, h:36
+};
+
+let won = false;
+
+// =====================
+// UPDATE
+// =====================
+function updatePlayer(){
+  player.vx = 0;
+  if (keys.ArrowLeft)  { player.vx = -player.speed; player.facing = -1; }
+  if (keys.ArrowRight) { player.vx =  player.speed; player.facing =  1; }
+
+  if (keys.ArrowUp && player.onGround){
+    player.vy = -player.jump;
+    player.onGround = false;
+  }
+
+  player.vy += gravity;
+
+  player.x += player.vx;
+  player.y += player.vy;
+
+  player.onGround = false;
+  for (const p of platforms){
+    if (collide(player,p)){
+      if (player.vy > 0){
+        player.y = p.y - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      }
+    }
+  }
+
+  player.x = clamp(player.x, 20, W-20-player.w);
+
+  if (shootCd > 0) shootCd--;
+  if (keys.Space && shootCd === 0){
+    playerBullets.push({
+      x: player.x + player.w/2,
+      y: player.y + player.h/2,
+      vx: 16 * player.facing,
+      life: 90
+    });
+    shootCd = 12;
+  }
+}
+
+function updateBoss(){
+  if (!boss.alive) return;
+
+  boss.vy += gravity;
+  const dx = (player.x - boss.x);
+
+  boss.vx = Math.abs(dx) > boss.stopDistance
+    ? Math.sign(dx) * boss.speed
+    : 0;
+
+  if (boss.vx === 0 && boss.cooldown <= 0){
+    bossBullets.push({
+      x: boss.x + boss.w/2,
+      y: boss.y + boss.h/2,
+      vx: Math.sign(dx) * 6,
+      life: 200
+    });
+    boss.cooldown = 90;
+  }
+
+  boss.cooldown--;
+
+  boss.x += boss.vx;
+  boss.y += boss.vy;
+
+  for (const p of platforms){
+    if (collide(boss,p) && boss.vy > 0){
+      boss.y = p.y - boss.h;
+      boss.vy = 0;
+    }
+  }
+}
+
+function updateBullets(){
+  for (let i = playerBullets.length-1; i>=0; i--){
+    const b = playerBullets[i];
+    b.x += b.vx;
+    if (--b.life <= 0) playerBullets.splice(i,1);
+
+    if (boss.alive && collide({x:b.x-5,y:b.y-5,w:10,h:10}, boss)){
+      boss.hp--;
+      playerBullets.splice(i,1);
+      if (boss.hp <= 0){
+        boss.alive = false;
+        amulet.active = true;
+        amulet.x = boss.x + boss.w/2 - amulet.w/2;
+        amulet.y = groundY - 60 - amulet.h;
+      }
+    }
+  }
+
+  for (let i = bossBullets.length-1; i>=0; i--){
+    const b = bossBullets[i];
+    b.x += b.vx;
+    if (--b.life <= 0) bossBullets.splice(i,1);
+
+    if (collide({x:b.x-6,y:b.y-6,w:12,h:12}, player)){
+      location.reload(); // quick reset
+    }
+  }
+
+  if (amulet.active && collide(player, amulet)){
+    amulet.active = false;
+    won = true;
+  }
+}
+
+function update(){
+  if (won) return;
+  updatePlayer();
+  updateBoss();
+  updateBullets();
+}
+
+// =====================
+// DRAW
+// =====================
+function drawEntity(img, x,y,w,h, fallback){
+  if (img.ready) ctx.drawImage(img, x,y,w,h);
+  else {
+    ctx.fillStyle = fallback;
+    ctx.fillRect(x,y,w,h);
+  }
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle="#141414";
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle="#666";
+  platforms.forEach(p=>ctx.fillRect(p.x,p.y,p.w,p.h));
+
+  if (boss.alive)
+    drawEntity(bossImg, boss.x, boss.y, boss.w, boss.h, "#7a2cff");
+
+  drawEntity(playerImg, player.x, player.y, player.w, player.h, "#ff4040");
+
+  playerBullets.forEach(b=>{
+    ctx.fillStyle="#b9ffb9";
+    ctx.beginPath();
+    ctx.arc(b.x,b.y,6,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  bossBullets.forEach(b=>{
+    ctx.fillStyle="#ffd36b";
+    ctx.beginPath();
+    ctx.arc(b.x,b.y,8,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  if (amulet.active)
+    drawEntity(amuletImg, amulet.x, amulet.y, amulet.w, amulet.h, "#00e5ff");
+
+  if (won){
+    ctx.fillStyle="rgba(0,0,0,0.7)";
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle="#fff";
+    ctx.font="64px Arial";
+    ctx.textAlign="center";
+    ctx.fillText("ПОБЕДА!", W/2, H/2);
+    ctx.textAlign="left";
+  }
+}
+
+// =====================
+// LOOP
+// =====================
+(function loop(){
+  update();
+  draw();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
