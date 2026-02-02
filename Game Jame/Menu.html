@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Dungeon Game</title>
+
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: url("asset/image/background_menu.png") center / cover no-repeat;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      font-family: Arial, sans-serif;
+    }
+
+    .menu {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      margin-top: 10%;
+      margin-left: 12%;
+    }
+
+    .btn {
+      width: 260px;
+      height: 70px;
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: contain;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      background-color: transparent;
+      position: relative;
+      transition: transform 0.2s ease;
+    }
+
+    .btn-start { background-image: url("asset/image/button_start.png"); }
+    .btn-levels { background-image: url("asset/image/button_levels.png"); }
+    .btn-settings { background-image: url("asset/image/button_settings.png"); }
+
+    .btn::before,
+    .btn::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      width: 65px;
+      height: 65px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .btn::before {
+      left: -50px;
+      transform: translateY(-50%);
+    }
+
+    .btn::after {
+      right: -50px;
+      transform: translateY(-50%);
+    }
+
+    .btn-start::before,
+    .btn-start::after {
+      background: url("asset/image/mask_green.png") center / contain no-repeat;
+    }
+
+    .btn-levels::before,
+    .btn-levels::after {
+      background: url("asset/image/mask_red.png") center / contain no-repeat;
+    }
+
+    .btn-settings::before,
+    .btn-settings::after {
+      background: url("asset/image/mask_blue.png") center / contain no-repeat;
+    }
+
+    .btn:hover::before {
+      opacity: 1;
+      transform: translate(-6px, -50%);
+    }
+
+    .btn:hover::after {
+      opacity: 1;
+      transform: translate(6px, -50%);
+    }
+
+    .btn:hover {
+      transform: scale(1.05);
+    }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.6);
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .overlay.active {
+      display: flex;
+    }
+
+    .settings-panel {
+      background: rgba(20,20,20,0.95);
+      padding: 20px 24px;
+      border-radius: 14px;
+      width: 300px;
+      color: #fff;
+    }
+
+    .settings-panel h2 {
+      margin: 0 0 16px;
+      text-align: center;
+    }
+
+    .settings-panel label {
+      display: block;
+      margin-bottom: 8px;
+    }
+
+    .settings-panel input[type="range"] {
+      width: 100%;
+    }
+
+    .close-btn {
+      margin-top: 16px;
+      width: 100%;
+      padding: 10px;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: bold;
+    }
+  </style>
+</head>
+
+<body>
+    <div class="menu">
+      <button id="startBtn" class="btn btn-start"></button>
+      <button id="levelsBtn" class="btn btn-levels"></button>
+      <button id="settingsBtn" class="btn btn-settings"></button>
+    </div>
+
+
+  <div id="settingsOverlay" class="overlay">
+    <div class="settings-panel">
+      <h2>Settings</h2>
+
+      <label for="volumeSlider">Music Volume</label>
+      <input id="volumeSlider" type="range" min="0" max="100" value="10">
+
+      <button id="closeSettings" class="close-btn">Close</button>
+    </div>
+  </div>
+
+  <audio id="bgm" src="asset/Opening_music.mp3" loop autoplay muted></audio>
+
+  <script>
+    const bgm = document.getElementById("bgm");
+    const overlay = document.getElementById("settingsOverlay");
+    const volumeSlider = document.getElementById("volumeSlider");
+
+    function enableSound() {
+      bgm.muted = false;
+      bgm.volume = volumeSlider.value / 100;
+      bgm.play().catch(() => {});
+    }
+
+    window.addEventListener("click", enableSound, { once: true });
+    window.addEventListener("keydown", enableSound, { once: true });
+
+    volumeSlider.addEventListener("input", () => {
+      bgm.volume = volumeSlider.value / 100;
+    });
+
+    startBtn.onclick = () => {
+      window.location.href = "test.html";
+    };
+
+    levelsBtn.onclick = () => {
+      alert("Levels");
+    };
+
+    settingsBtn.onclick = () => {
+      overlay.classList.add("active");
+    };
+
+    closeSettings.onclick = () => {
+      overlay.classList.remove("active");
+    };
+  </script>
+
+</body>
+</html>

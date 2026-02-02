@@ -1,0 +1,1776 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+  <meta charset="UTF-8" />
+  <title>Dungeon — 11 нива, auto-tiles + редактор + малък хитбокс + БОС + DROP WIN</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #111;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+// =====================
+// CANVAS / CONTEXT
+// =====================
+/* == EMBEDDED_STATE_START ==
+const EMBEDDED_STATE = null;
+== EMBEDDED_STATE_END == */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+ctx.mozImageSmoothingEnabled = false;
+ctx.webkitImageSmoothingEnabled = false;
+canvas.style.imageRendering = 'pixelated';
+
+// =====================
+// VIRTUAL RESOLUTION
+// =====================
+const VIRTUAL_WIDTH = 1920;
+const VIRTUAL_HEIGHT = 1080;
+let scale = 1;
+
+function resize() {
+  const sw = window.innerWidth;
+  const sh = window.innerHeight;
+  scale = Math.min(sw / VIRTUAL_WIDTH, sh / VIRTUAL_HEIGHT);
+
+  canvas.width  = VIRTUAL_WIDTH * scale;
+  canvas.height = VIRTUAL_HEIGHT * scale;
+
+  canvas.style.width  = canvas.width + "px";
+  canvas.style.height = canvas.height + "px";
+
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.mozImageSmoothingEnabled = false;
+  ctx.webkitImageSmoothingEnabled = false;
+}
+window.addEventListener("resize", resize);
+resize();
+
+// =====================
+// BACKGROUND IMAGE (repeat)
+// =====================
+const bgImg = new Image();
+bgImg.src = "asset/image/bg.png";
+let bgPattern = null;
+bgImg.onload = () => { bgPattern = ctx.createPattern(bgImg, "repeat"); };
+
+// =====================
+// IMAGES
+// =====================
+const IMG_PATHS = {
+  player: {
+    black: "asset/image/mask0.png",
+    blue:  "asset/image/mask1.png",
+    red:   "asset/image/mask2.png",
+    green: "asset/image/mask3.png"
+  },
+  pickup: {
+    blue:  "asset/image/mask_blue.png",
+    red:   "asset/image/mask_red.png",
+    green: "asset/image/mask_green.png",
+
+    // ✅ NEW: маската, която пада от боса — смени пътя!
+    bossmask: "asset/image/boss_mask.png"
+  },
+  enemy: {
+    patrol: "asset/image/enemy_patrol.png",
+    chase:  "asset/image/enemy_chase.png"
+  },
+  bullet: "asset/image/bullet.png",
+
+  // boss
+  boss: {
+    body:   "asset/image/boss.png",
+    bullet: "asset/image/boss_bullet.png"
+  },
+
+  tiles: {
+    ground: "asset/image/tile_ground.png",
+    wall:   "asset/image/tile_wall.png",
+    ladder: "asset/image/tile_ladder.png",
+    spike:  "asset/image/tile_spike.png",
+
+    // water + lava tiles
+    water:  "asset/image/tile_water.png",
+    lava:   "asset/image/tile_lava.png"
+  }
+};
+
+const images = {};
+const imageReady = {};
+function loadImage(key, src) {
+  const img = new Image();
+  img.src = src;
+  images[key] = img;
+  imageReady[key] = false;
+  img.onload = () => { imageReady[key] = true; };
+  img.onerror = () => { imageReady[key] = false; console.log("❌ Missing image:", key, src); };
+}
+
+loadImage("player_black", IMG_PATHS.player.black);
+loadImage("player_blue",  IMG_PATHS.player.blue);
+loadImage("player_red",   IMG_PATHS.player.red);
+loadImage("player_green", IMG_PATHS.player.green);
+
+loadImage("pickup_blue",  IMG_PATHS.pickup.blue);
+loadImage("pickup_red",   IMG_PATHS.pickup.red);
+loadImage("pickup_green", IMG_PATHS.pickup.green);
+
+// ✅ NEW boss drop pickup image
+loadImage("pickup_bossmask", IMG_PATHS.pickup.bossmask);
+
+loadImage("enemy_patrol", IMG_PATHS.enemy.patrol);
+loadImage("enemy_chase",  IMG_PATHS.enemy.chase);
+
+loadImage("bullet", IMG_PATHS.bullet);
+
+// boss assets
+loadImage("boss_body",   IMG_PATHS.boss.body);
+loadImage("boss_bullet", IMG_PATHS.boss.bullet);
+
+loadImage("tile_ground", IMG_PATHS.tiles.ground);
+loadImage("tile_wall",   IMG_PATHS.tiles.wall);
+loadImage("tile_ladder", IMG_PATHS.tiles.ladder);
+loadImage("tile_spike",  IMG_PATHS.tiles.spike);
+
+// water/lava
+loadImage("tile_water",  IMG_PATHS.tiles.water);
+loadImage("tile_lava",   IMG_PATHS.tiles.lava);
+
+// =====================
+// AUTO TILE SETTINGS
+// =====================
+const TILE_SIZE = {
+  ground: { w: 64, h: 40 },
+  wall:   { w: 10, h: 64 },
+  ladder: { w: 60, h: 60 },
+  spike:  { w: 32, h: 18 },
+
+  water:  { w: 64, h: 20 },
+  lava:   { w: 64, h: 20 }
+};
+
+let tileGround = null;
+let tileWall   = null;
+let tileLadder = null;
+let tileSpike  = null;
+
+let tileWater  = null;
+let tileLava   = null;
+
+// ===== AUTO TILE GENERATOR =====
+function makeTileFromBigImage(img, tileW, tileH, ax = 0.5, ay = 0.5) {
+  const c = document.createElement("canvas");
+  c.width = tileW; c.height = tileH;
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = false;
+
+  const sw = img.naturalWidth, sh = img.naturalHeight;
+  const targetAR = tileW / tileH, srcAR = sw / sh;
+
+  let sWidth, sHeight;
+  if (srcAR > targetAR) { sHeight = sh; sWidth = sh * targetAR; }
+  else { sWidth = sw; sHeight = sw / targetAR; }
+
+  const sx = (sw - sWidth) * ax;
+  const sy = (sh - sHeight) * ay;
+
+  g.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, tileW, tileH);
+  return c;
+}
+
+function drawTile(tileCanvas, x, y, w, h) {
+  if (!tileCanvas) return;
+  const tw = tileCanvas.width, th = tileCanvas.height;
+  for (let yy = y; yy < y + h; yy += th)
+    for (let xx = x; xx < x + w; xx += tw)
+      ctx.drawImage(tileCanvas, xx, yy);
+}
+
+images["tile_ground"].addEventListener("load", () => {
+  tileGround = makeTileFromBigImage(images["tile_ground"], TILE_SIZE.ground.w, TILE_SIZE.ground.h, 0.5, 0.0);
+});
+images["tile_wall"].addEventListener("load", () => {
+  tileWall = makeTileFromBigImage(images["tile_wall"], TILE_SIZE.wall.w, TILE_SIZE.wall.h, 0.5, 0.5);
+});
+images["tile_ladder"].addEventListener("load", () => {
+  tileLadder = makeTileFromBigImage(images["tile_ladder"], TILE_SIZE.ladder.w, TILE_SIZE.ladder.h, 0.5, 0.5);
+});
+images["tile_spike"].addEventListener("load", () => {
+  tileSpike = makeTileFromBigImage(images["tile_spike"], TILE_SIZE.spike.w, TILE_SIZE.spike.h, 0.5, 0.5);
+});
+images["tile_water"].addEventListener("load", () => {
+  tileWater = makeTileFromBigImage(images["tile_water"], TILE_SIZE.water.w, TILE_SIZE.water.h, 0.5, 0.5);
+});
+images["tile_lava"].addEventListener("load", () => {
+  tileLava = makeTileFromBigImage(images["tile_lava"], TILE_SIZE.lava.w, TILE_SIZE.lava.h, 0.5, 0.5);
+});
+
+// =====================
+// AUDIO (BGM)
+// =====================
+const audioState = {
+  bgm: null,
+  enabled: true,
+  button: { x: VIRTUAL_WIDTH - 60, y: 16, w: 36, h: 36 },
+  ready: false,
+  intendedPlay: false
+};
+function initBGM() {
+  if (audioState.bgm) return;
+  const bgm = new Audio("asset/Background_music.mp3");
+  bgm.loop = true; bgm.volume = 0.05; bgm.preload = "auto";
+  bgm.addEventListener("ended", () => {
+    if (!bgm.loop) { try { bgm.currentTime = 0; } catch(_){} if (audioState.enabled) bgm.play().catch(()=>{}); }
+  });
+  bgm.addEventListener("canplaythrough", () => {
+    audioState.ready = true;
+    if (audioState.intendedPlay && audioState.enabled && bgm.paused) bgm.play().catch(()=>{});
+  }, { once: true });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && audioState.enabled && audioState.bgm) audioState.bgm.play().catch(()=>{});
+  });
+  audioState.bgm = bgm;
+}
+async function tryPlayBGM() {
+  try { initBGM(); audioState.intendedPlay = true; if (audioState.enabled && audioState.bgm.paused) await audioState.bgm.play(); }
+  catch(_) {}
+}
+function toggleBGM() {
+  initBGM();
+  audioState.enabled = !audioState.enabled;
+  if (!audioState.enabled) { audioState.intendedPlay = false; if (audioState.bgm && !audioState.bgm.paused) audioState.bgm.pause(); }
+  else { audioState.intendedPlay = true; tryPlayBGM(); }
+}
+
+// =====================
+// SFX
+// =====================
+const SFX_PATHS = {
+  shoot:      "asset/sfx/shoot.wav",
+  step:       "asset/sfx/step.wav",
+  bossDeath:  "asset/sfx/death_boss.wav"
+};
+
+const sfx = {};
+function loadSfx(key, src, baseVolume = 0.8) {
+  const a = new Audio(src);
+  a.preload = "auto";
+  a.volume = baseVolume;
+  sfx[key] = a;
+}
+function playSfx(name, vol = 1.0, rate = 1.0) {
+  if (!audioState.enabled) return;
+  const a = sfx[name];
+  if (!a) return;
+  try {
+    const c = a.cloneNode();
+    c.volume = a.volume * vol;
+    c.playbackRate = rate;
+    c.play().catch(()=>{});
+  } catch(_) {}
+}
+loadSfx("shoot",     SFX_PATHS.shoot,     1);
+loadSfx("step",      SFX_PATHS.step,      1);
+loadSfx("bossDeath", SFX_PATHS.bossDeath, 1);
+
+// =====================
+// INPUT
+// =====================
+const keys = {};
+let lastMouse = { x: 0, y: 0 };
+
+window.addEventListener("mousemove", (ev) => {
+  const rect = canvas.getBoundingClientRect();
+  lastMouse.x = (ev.clientX - rect.left) / scale;
+  lastMouse.y = (ev.clientY - rect.top) / scale;
+});
+
+window.addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if (e.code === "KeyM") toggleBGM();
+  if (e.code === "F3") editor.enabled = !editor.enabled;
+  if (editor.enabled) editorKeyHandler(e);
+});
+window.addEventListener("keyup", e => keys[e.code] = false);
+
+window.addEventListener("keydown", () => {
+  if (gameStarted && audioState.enabled) tryPlayBGM();
+}, { once: true });
+
+// =====================
+// HELPERS
+// =====================
+function collide(a, b) {
+  return (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
+}
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+function getY(o) { const base = (typeof o.y === "function") ? o.y() : (o.y || 0); return base + (o.yOffset || 0); }
+function getPlatY(p) { const base = (typeof p.y === "function") ? p.y() : (p.y || 0); return base + (p.yOffset || 0); }
+
+function hasGroundAt(x, y) {
+  for (const p of platforms) {
+    const py = getPlatY(p);
+    if (x >= p.x && x <= p.x + p.w) if (y >= py && y <= py + p.h) return true;
+  }
+  return false;
+}
+
+function getPlayerLevel() {
+  for (let lv = 0; lv < LEVELS; lv++) if (player.y < levelY(lv) && player.y > levelY(lv - 1)) return lv;
+  return LEVELS - 1;
+}
+
+const LADDER_PASS_MARGIN = 6;
+function platformOverlapsLadderStrip(plat, ladderGeom) {
+  const x1 = ladderGeom.x - LADDER_PASS_MARGIN;
+  const x2 = ladderGeom.x + ladderGeom.w + LADDER_PASS_MARGIN;
+  const px1 = plat.x, px2 = plat.x + plat.w;
+  return !(px2 < x1 || px1 > x2);
+}
+const LADDER_GRAB_EXTRA_X = 50;
+
+// =====================
+// GAME STATE
+// =====================
+let gameStarted = false;
+let dead = false;
+let deadTimer = 0;
+
+// SFX таймер за стъпки и причина за смърт
+let footstepTimer = 0;
+let lastDeathCause = null; // 'boss' | null
+
+// ✅ NEW: win + boss drop
+let gameWon = false;
+const bossDrop = {
+  active: false,
+  taken: false,
+  x: 0,
+  y: 0,
+  w: 90,
+  h: 90
+};
+
+// =====================
+// LEVELS
+// =====================
+const LEVEL_GAP = 800;
+const GROUND_H = 40;
+const LEVELS = 11;
+function levelY(level) { return (VIRTUAL_HEIGHT - GROUND_H) + level * LEVEL_GAP; }
+
+// =====================
+// PLAYER + HITBOX
+// =====================
+const player = {
+  x: 120, y: 100,
+  w: 160, h: 200,
+  vx: 0, vy: 0,
+  baseSpeed: 5, speed: 5, jump: 14,
+  onGround: false, onLadder: false,
+  facing: 1
+};
+const gravity = 0.9;
+
+const HITBOX = { insetX: 40, insetTop: 50, insetBottom: 20 };
+function getPlayerAABB() {
+  const w = player.w - 2 * HITBOX.insetX;
+  const h = player.h - HITBOX.insetTop - HITBOX.insetBottom;
+  return { x: player.x + HITBOX.insetX, y: player.y + HITBOX.insetTop, w, h };
+}
+
+// =====================
+// FORMS
+// =====================
+const forms = {
+  black: { name: "black", speed: 5, jump: 14, canShoot: false },
+  blue:  { name: "blue",  speed: 8, jump: 12, canShoot: false },
+  red:   { name: "red",   speed: 5, jump: 20, canShoot: false },
+  green: { name: "green", speed: 5, jump: 14, canShoot: true  }
+};
+const unlocked = { blue: false, red: false, green: false };
+let currentFormName = "black";
+let xWasDown = false;
+function getCurrentForm() { return forms[currentFormName]; }
+function applyFormByName(name) {
+  currentFormName = name;
+  const f = getCurrentForm();
+  player.baseSpeed = f.speed;
+  player.speed = f.speed;
+  player.jump = f.jump;
+}
+applyFormByName("black");
+function cycleUnlockedForm() {
+  const order = ["blue", "red", "green"];
+  const available = order.filter(n => unlocked[n]);
+  if (available.length === 0) { applyFormByName("black"); return; };
+  if (currentFormName === "black") { applyFormByName(available[0]); return; }
+  const idx = available.indexOf(currentFormName);
+  applyFormByName(available[(idx + 1) % available.length]);
+}
+function getPlayerImageKey() { return "player_" + currentFormName; }
+
+// =====================
+// LADDERS
+// =====================
+const LADDER_W = 60;
+const ladders = [
+  { fromLevel: 0, toLevel: 1,  x: 1400, y: () => levelY(1) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 1, toLevel: 2,  x: 300,  y: () => levelY(2) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 2, toLevel: 3,  x: 1500, y: () => levelY(3) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 3, toLevel: 4,  x: 450,  y: () => levelY(4) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 4, toLevel: 5,  x: 1550, y: () => levelY(5) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 5, toLevel: 6,  x: 350,  y: () => levelY(6) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 6, toLevel: 7,  x: 1200, y: () => levelY(7) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 7, toLevel: 8,  x: 600,  y: () => levelY(8) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 8, toLevel: 9,  x: 900,  y: () => levelY(9) - LEVEL_GAP,  w: LADDER_W, h: 0, bottom: { type: "ground" } },
+  { fromLevel: 9, toLevel: 10, x: 400,  y: () => levelY(10) - LEVEL_GAP, w: LADDER_W, h: 0, bottom: { type: "ground" } }
+];
+
+function resolveLadderGeometry(l) {
+  const baseTop = (typeof l.y === "function") ? l.y() : (levelY(l.fromLevel) - LEVEL_GAP);
+  const yTop = baseTop + (l.yOffset || 0);
+  let yBottom, touchesGround = false;
+  if (!l.bottom || l.bottom.type === "ground") { yBottom = levelY(l.fromLevel) + GROUND_H; touchesGround = true; }
+  else if (l.bottom.type === "y") { const val = (typeof l.bottom.value === "function") ? l.bottom.value() : l.bottom.value; yBottom = val; }
+  else { yBottom = levelY(l.fromLevel) - 20; }
+  return { yTop, yBottom, h: Math.max(10, yBottom - yTop), touchesGround };
+}
+
+function ladderInfoForLevel(lv) {
+  const l = ladders.find(L => L.fromLevel === lv);
+  if (!l) return null;
+  const geom = resolveLadderGeometry(l);
+  return { x: l.x, touchesGround: geom.touchesGround };
+}
+
+function ensureBottomY(l) {
+  if (!l.bottom || l.bottom.type !== "y") {
+    const g = resolveLadderGeometry(l);
+    l.bottom = { type: "y", value: g.yBottom };
+  }
+}
+function getBottomYValue(l) {
+  return (typeof l.bottom.value === "function") ? l.bottom.value() : l.bottom.value;
+}
+
+// =====================
+// PLATFORMS
+// =====================
+const platforms = [];
+const floatingDefs = [];
+function addFloat(x, yFn, w, h) { floatingDefs.push({ x, y: yFn, w, h }); }
+
+let groundSegments = [];
+const HOLE_EXPAND = 100;
+
+function rebuildGroundSegmentsFromLadders() {
+  groundSegments.length = 0;
+  for (let lv = 0; lv < LEVELS; lv++) {
+    const info = ladderInfoForLevel(lv);
+    const yFn = () => levelY(lv);
+    if (lv < LEVELS - 1 && info && info.touchesGround) {
+      const leftW  = Math.max(0, info.x - HOLE_EXPAND/2);
+      const rightX = info.x + LADDER_W + HOLE_EXPAND/2;
+      const rightW = Math.max(0, VIRTUAL_WIDTH - rightX);
+      if (leftW > 0)  groundSegments.push({ x: 0,      y: yFn, w: leftW,  h: GROUND_H, level: lv });
+      if (rightW > 0) groundSegments.push({ x: rightX, y: yFn, w: rightW, h: GROUND_H, level: lv });
+    } else {
+      groundSegments.push({ x: 0, y: yFn, w: VIRTUAL_WIDTH, h: GROUND_H, level: lv });
+    }
+  }
+}
+function buildPlatforms() {
+  platforms.length = 0;
+  platforms.push(
+    { x: 0,                  y: () => -2000, w: 10,  h: 8000 },
+    { x: VIRTUAL_WIDTH - 10, y: () => -2000, w: 10,  h: 8000 }
+  );
+  for (const g of groundSegments) platforms.push(g);
+  for (const d of floatingDefs) platforms.push(d);
+}
+
+// floats
+addFloat(200,  () => levelY(1) - 150, 520, 25);
+addFloat(900,  () => levelY(1) - 230, 600, 25);
+addFloat(150,  () => levelY(2) - 180, 650, 25);
+addFloat(950,  () => levelY(2) - 140, 700, 25);
+addFloat(250,  () => levelY(3) - 220, 520, 25);
+addFloat(900,  () => levelY(3) - 220, 650, 25);
+addFloat(650,  () => levelY(3) - 320, 420, 25);
+addFloat(120,  () => levelY(4) - 160, 720, 25);
+addFloat(1000, () => levelY(4) - 260, 750, 25);
+addFloat(350,  () => levelY(5) - 180, 650, 25);
+addFloat(1100, () => levelY(5) - 180, 650, 25);
+addFloat(250,  () => levelY(6) - 220, 520, 25);
+addFloat(1200, () => levelY(6) - 140, 520, 25);
+addFloat(180,  () => levelY(7) - 150, 540, 25);
+addFloat(980,  () => levelY(7) - 240, 620, 25);
+addFloat(300,  () => levelY(8) - 200, 600, 25);
+addFloat(1150, () => levelY(8) - 200, 520, 25);
+addFloat(220,  () => levelY(9) - 260, 520, 25);
+addFloat(860,  () => levelY(9) - 180, 600, 25);
+addFloat(1350, () => levelY(9) - 260, 420, 25);
+addFloat(500,  () => levelY(10) - 180, 520, 25);
+addFloat(1200, () => levelY(10) - 220, 520, 25);
+
+rebuildGroundSegmentsFromLadders();
+buildPlatforms();
+
+// =====================
+// PICKUPS
+// =====================
+const pickups = [
+  { type: "blue",  x: 980, y: () => levelY(1) - 270, w: 80, h: 80, taken: false },
+  { type: "red",   x: 260, y: () => levelY(2) - 220, w: 80, h: 80, taken: false },
+  { type: "green", x: 980, y: () => levelY(3) - 260, w: 80, h: 80, taken: false }
+];
+
+// =====================
+// HAZARDS
+// =====================
+const waterZones = [
+  { x: 700,  y: () => levelY(2) - 20,             w: 520,  h: 20 },
+  { x: 120,  y: () => levelY(4) - 160 - 20,       w: 300,  h: 20 },
+  { x: 400,  y: () => levelY(6) - 20,             w: 420,  h: 20 },
+  { x: 1180, y: () => levelY(8) - 200 - 18,       w: 300,  h: 18 },
+  { x: 200,  y: () => levelY(9) - 20,             w: 520,  h: 20 }
+];
+const lavaZones = [
+  { x: 500,  y: () => levelY(3) - 20,        w: 900,           h: 20 },
+  { x: 0,    y: () => levelY(5) - 20,        w: VIRTUAL_WIDTH, h: 20 },
+  { x: 300,  y: () => levelY(7) - 20,        w: 1320,          h: 20 },
+  { x: 0,    y: () => levelY(10) - 20,       w: VIRTUAL_WIDTH, h: 20 }
+];
+const spikes = [
+  { x: 1150, y: () => levelY(1) - 230 - 18, w: 60,  h: 18 },
+  { x: 520,  y: () => levelY(3) - 220 - 18, w: 260, h: 18 },
+  { x: 1200, y: () => levelY(4) - 260 - 18, w: 260, h: 18 },
+  { x: 1260, y: () => levelY(6) - 140 - 18, w: 160, h: 18 },
+  { x: 980,  y: () => levelY(7) - 240 - 18, w: 220, h: 18 },
+  { x: 1150, y: () => levelY(8) - 200 - 18, w: 180, h: 18 },
+  { x: 860,  y: () => levelY(9) - 180 - 18, w: 200, h: 18 },
+  { x: 1200, y: () => levelY(10) - 220 - 18, w: 200, h: 18 }
+];
+
+// =====================
+// BULLETS (PLAYER)
+// =====================
+const bullets = [];
+const BULLET_SPEED = 10;
+const BULLET_SIZE = 6;
+let shootCooldown = 0;
+
+// =====================
+// ENEMIES
+// =====================
+function makeEnemy(obj) {
+  return {
+    spawnX: obj.x, spawnY: obj.y,
+    x: obj.x, y: obj.y,
+    w: 55, h: 80,
+    vx: 0, vy: 0,
+    speed: 3.2,
+    onGround: false,
+    hp: 3,
+    alive: true,
+    type: obj.type,
+    minX: obj.minX ?? 0,
+    maxX: obj.maxX ?? VIRTUAL_WIDTH
+  };
+}
+const enemies = [
+  makeEnemy({ x: 1200, y: levelY(1) - 40,  type: "patrol", minX: 900,  maxX: 1700 }),
+  makeEnemy({ x: 1400, y: levelY(2) - 40,  type: "chase" }),
+  makeEnemy({ x: 300,  y: levelY(3) - 40,  type: "patrol", minX: 150,  maxX: 850 }),
+  makeEnemy({ x: 1500, y: levelY(3) - 40,  type: "chase" }),
+  makeEnemy({ x: 600,  y: levelY(4) - 40,  type: "chase" }),
+  makeEnemy({ x: 1100, y: levelY(5) - 40,  type: "patrol", minX: 900,  maxX: 1800 }),
+  makeEnemy({ x: 400,  y: levelY(6) - 40,  type: "chase" }),
+  makeEnemy({ x: 1300, y: levelY(7) - 40,  type: "patrol", minX: 1100, maxX: 1800 }),
+  makeEnemy({ x: 700,  y: levelY(8) - 40,  type: "chase" }),
+  makeEnemy({ x: 900,  y: levelY(9) - 40,  type: "patrol", minX: 600,  maxX: 1500 }),
+  makeEnemy({ x: 1200, y: levelY(10) - 40, type: "patrol", minX: 1000, maxX: 1800 })
+];
+
+// =====================
+// BOSS
+// =====================
+const boss = {
+  active: false,
+  defeated: false,
+  x: 1350,
+  y: () => levelY(10) - 260,
+  w: 220,
+  h: 220,
+  vx: 2.2,
+  hp: 40,
+  hpMax: 40,
+  shootCD: 10,
+  shootEvery: 120,
+  arena: { minX: 1000, maxX: 1800 }
+};
+
+const bossBullets = [];
+const BOSS_BULLET_SPEED = 7;
+const BOSS_BULLET_SIZE = 18;
+
+// =====================
+// SPAWN + CAMERA
+// =====================
+const SPAWN_DOWN = 10;
+const spawn = { x: 120, y: () => (levelY(0) - player.h + SPAWN_DOWN) };
+let camY = 0;
+
+// =====================
+// START BUTTON
+// =====================
+const startBtn = { x: VIRTUAL_WIDTH/2 - 160, y: VIRTUAL_HEIGHT/2 + 40, w: 320, h: 80 };
+
+canvas.addEventListener("click", (ev) => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (ev.clientX - rect.left) / scale;
+  const my = (ev.clientY - rect.top) / scale;
+
+  if (!gameStarted) {
+    if (mx >= startBtn.x && mx <= startBtn.x + startBtn.w &&
+        my >= startBtn.y && my <= startBtn.y + startBtn.h) {
+      startGame();
+    }
+    return;
+  }
+
+  // BGM button
+  const bx = audioState.button.x, by = audioState.button.y, bw = audioState.button.w, bh = audioState.button.h;
+  if (mx >= bx && mx <= bx + bw && my >= by && my <= by + bh) { toggleBGM(); return; }
+
+  // селекция в редактора
+  if (editor.enabled) {
+    const worldX = mx;
+    const worldY = my - camY;
+    const mode = EDIT_MODES[editor.modeIndex];
+    editor.selectedIndex = mode.hitTest(worldX, worldY);
+  }
+});
+
+function startGame() {
+  gameStarted = true;
+  resetToTop(true);
+  tryPlayBGM();
+}
+
+// =====================
+// RESET / DEATH
+// =====================
+function resetToTop(fullReset) {
+  player.x = spawn.x;
+  player.y = spawn.y();
+  player.vx = 0; player.vy = 0;
+  player.onGround = false; player.onLadder = false;
+
+  bullets.length = 0; shootCooldown = 0;
+
+  for (const e of enemies) {
+    e.x = e.spawnX; e.y = e.spawnY; e.vx = 0; e.vy = 0;
+    e.onGround = false; e.hp = 3; e.alive = true;
+  }
+
+  // boss reset
+  boss.active = false;
+  boss.defeated = false;
+  boss.hp = boss.hpMax;
+  boss.shootCD = 0;
+  bossBullets.length = 0;
+
+  // ✅ NEW: reset drop + win
+  bossDrop.active = false;
+  bossDrop.taken = false;
+  gameWon = false;
+
+  camY = 0;
+
+  if (fullReset) {
+    for (const it of pickups) it.taken = false;
+    applyFormByName("black");
+  }
+
+  lastDeathCause = null;
+  footstepTimer = 0;
+}
+function killPlayer() {
+  if (dead) return;
+  dead = true;
+  deadTimer = 90;
+  if (lastDeathCause === 'boss') {
+    playSfx("bossDeath", 1.0);
+  }
+}
+function resetAfterDeath() {
+  resetToTop(false);
+  dead = false;
+  lastDeathCause = null;
+  footstepTimer = 0;
+}
+
+// =====================
+// ENEMY AI
+// =====================
+function updateEnemy(e) {
+  e.vy += gravity;
+
+  if (e.type === "patrol") {
+    if (e.vx === 0) e.vx = e.speed;
+    if (e.x < e.minX) { e.x = e.minX; e.vx = Math.abs(e.vx); }
+    if (e.x + e.w > e.maxX) { e.x = e.maxX - e.w; e.vx = -Math.abs(e.vx); }
+  } else {
+    const yClose = Math.abs((player.y + player.h) - (e.y + e.h)) < 140;
+    if (yClose) e.vx = (player.x + player.w/2 > e.x + e.w/2) ? e.speed : -e.speed;
+    else { e.vx *= 0.9; if (Math.abs(e.vx) < 0.05) e.vx = 0; }
+  }
+
+  if (e.onGround && e.vx !== 0) {
+    const footY = e.y + e.h + 2;
+    const frontX = (e.vx > 0) ? (e.x + e.w + 6) : (e.x - 6);
+    if (!hasGroundAt(frontX, footY)) e.vx *= -1;
+  }
+
+  // X
+  e.x += e.vx;
+  for (const p of platforms) {
+    const plat = { x: p.x, y: getPlatY(p), w: p.w, h: p.h };
+    if (collide(e, plat)) {
+      if (e.vx > 0) e.x = plat.x - e.w;
+      if (e.vx < 0) e.x = plat.x + plat.w;
+      e.vx *= -1;
+    }
+  }
+
+  // Y
+  e.y += e.vy; e.onGround = false;
+  for (const p of platforms) {
+    const plat = { x: p.x, y: getPlatY(p), w: p.w, h: p.h };
+    if (collide(e, plat)) {
+      if (e.vy > 0) { e.y = plat.y - e.h; e.vy = 0; e.onGround = true; }
+      if (e.vy < 0) { e.y = plat.y + plat.h; e.vy = 0; }
+    }
+  }
+}
+
+// =====================
+// DRAW HELPERS
+// =====================
+const VISUAL_OFFSET_Y = 40;
+
+function drawLevelFog() {
+  ctx.save();
+  ctx.fillStyle = "black";
+  for (let lv = 0; lv < LEVELS; lv++) {
+    ctx.globalAlpha = 0;
+    const top = levelY(lv) - LEVEL_GAP;
+    const height = LEVEL_GAP + 40;
+    ctx.fillRect(0, top, VIRTUAL_WIDTH, height);
+  }
+  ctx.restore();
+}
+
+function drawPlayerParts() {
+  const px = player.x;
+  const py = player.y + VISUAL_OFFSET_Y;
+  const pw = player.w;
+  const ph = player.h;
+  const key = getPlayerImageKey();
+  const img = images[key];
+
+  if (!img || !imageReady[key] || img.naturalWidth === 0) {
+    ctx.fillStyle = "#ff4040"; ctx.fillRect(px, py, pw, ph); return;
+  }
+
+  ctx.save();
+  if (player.facing === -1) { ctx.translate(px + pw, py); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, pw, ph); }
+  else { ctx.drawImage(img, px, py, pw, ph); }
+  ctx.restore();
+}
+
+function drawPickups() {
+  for (const it of pickups) {
+    if (it.taken) continue;
+    const y = getY(it);
+    const key = "pickup_" + it.type;
+    const img = images[key];
+    if (img && imageReady[key] && img.naturalWidth > 0) ctx.drawImage(img, it.x, y, it.w, it.h);
+    else { ctx.fillStyle = "#fff"; ctx.fillRect(it.x, y, it.w, it.h); }
+  }
+}
+
+// ✅ NEW: drop от боса
+function drawBossDrop() {
+  if (!bossDrop.active || bossDrop.taken) return;
+  const key = "pickup_bossmask";
+  const img = images[key];
+  if (img && imageReady[key] && img.naturalWidth > 0) ctx.drawImage(img, bossDrop.x, bossDrop.y, bossDrop.w, bossDrop.h);
+  else { ctx.fillStyle = "#ffd54a"; ctx.fillRect(bossDrop.x, bossDrop.y, bossDrop.w, bossDrop.h); }
+}
+
+function drawHazards() {
+  for (const w of waterZones) {
+    const y = getY(w);
+    if (tileWater) {
+      drawTile(tileWater, w.x, y, w.w, w.h);
+    } else {
+      ctx.save(); ctx.globalAlpha=0.65; ctx.fillStyle="#2aa6ff"; ctx.fillRect(w.x,y,w.w,w.h); ctx.restore();
+    }
+  }
+
+  for (const l of lavaZones)  {
+    const y = getY(l);
+    if (tileLava) {
+      drawTile(tileLava, l.x, y, l.w, l.h);
+    } else {
+      ctx.save(); ctx.globalAlpha=0.75; ctx.fillStyle="#ff3b1f"; ctx.fillRect(l.x,y,l.w,l.h); ctx.restore();
+    }
+  }
+
+  for (const s of spikes) {
+    const y = getY(s);
+    if (tileSpike) drawTile(tileSpike, s.x, y, s.w, s.h);
+    else { ctx.fillStyle = "#ddd"; ctx.fillRect(s.x, y, s.w, s.h); }
+  }
+}
+
+function drawEnemy(e) {
+  const key = "enemy_" + e.type; const img = images[key];
+  if (img && imageReady[key] && img.naturalWidth > 0) ctx.drawImage(img, e.x, e.y, e.w, e.h);
+  else { ctx.fillStyle = "#ff0000"; ctx.fillRect(e.x, e.y, e.w, e.h); }
+}
+
+function drawBoss() {
+  if (!boss.active && !boss.defeated) return;
+  const x = boss.x;
+  const y = getY(boss);
+
+  const img = images["boss_body"];
+  if (img && imageReady["boss_body"] && img.naturalWidth > 0) {
+    ctx.drawImage(img, x, y, boss.w, boss.h);
+  } else {
+    ctx.fillStyle = "#8a2be2";
+    ctx.fillRect(x, y, boss.w, boss.h);
+  }
+}
+
+// =====================
+// EDITOR (без промяна)
+// =====================
+const editor = { enabled: false, modeIndex: 0, selectedIndex: -1, flashSaved: 0, ladderLockHeight: false };
+
+function strokeRectSel(x,y,w,h,selected){
+  ctx.strokeStyle = selected? "#00ff88" : "#00ffff";
+  ctx.lineWidth = selected? 4 : 2;
+  ctx.strokeRect(x-2,y-2,w+4,h+4);
+}
+
+const EDIT_MODES = [
+  { key:'ladders', name:'Стълби',
+    count: ()=>ladders.length,
+    getAABB:(i)=>{ const l=ladders[i], g=resolveLadderGeometry(l); return { x:l.x, y:g.yTop, w:l.w, h:g.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<ladders.length;i++){const a=EDIT_MODES[0].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[0].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ ladders.splice(i,1); rebuildGroundAndPlatforms(); }
+  },
+  { key:'floats', name:'Плаващи платформи',
+    count:()=>floatingDefs.length,
+    getAABB:(i)=>{ const p=floatingDefs[i]; return { x:p.x, y:getPlatY(p), w:p.w, h:p.h||25 }; },
+    hitTest:(x,y)=>{ for(let i=0;i<floatingDefs.length;i++){const a=EDIT_MODES[1].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[1].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ floatingDefs.splice(i,1); buildPlatforms(); }
+  },
+  { key:'ground', name:'Под (Ground)',
+    count:()=>groundSegments.length,
+    getAABB:(i)=>{ const g=groundSegments[i]; return { x:g.x, y:getPlatY(g), w:g.w, h:g.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<groundSegments.length;i++){const a=EDIT_MODES[2].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[2].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ groundSegments.splice(i,1); buildPlatforms(); }
+  },
+  { key:'water', name:'Вода',
+    count:()=>waterZones.length,
+    getAABB:(i)=>{ const o=waterZones[i]; return { x:o.x, y:getY(o), w:o.w, h:o.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<waterZones.length;i++){const a=EDIT_MODES[3].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[3].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ waterZones.splice(i,1); }
+  },
+  { key:'lava', name:'Лава',
+    count:()=>lavaZones.length,
+    getAABB:(i)=>{ const o=lavaZones[i]; return { x:o.x, y:getY(o), w:o.w, h:o.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<lavaZones.length;i++){const a=EDIT_MODES[4].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[4].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ lavaZones.splice(i,1); }
+  },
+  { key:'spikes', name:'Шипове',
+    count:()=>spikes.length,
+    getAABB:(i)=>{ const o=spikes[i]; return { x:o.x, y:getY(o), w:o.w, h:o.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<spikes.length;i++){const a=EDIT_MODES[5].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[5].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ spikes.splice(i,1); }
+  },
+  { key:'pickups', name:'Пикапи',
+    count:()=>pickups.length,
+    getAABB:(i)=>{ const o=pickups[i]; return { x:o.x, y:getY(o), w:o.w, h:o.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<pickups.length;i++){const a=EDIT_MODES[6].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[6].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ pickups.splice(i,1); }
+  },
+  { key:'enemies', name:'Врагове',
+    count:()=>enemies.length,
+    getAABB:(i)=>{ const e=enemies[i]; return { x:e.x, y:e.y, w:e.w, h:e.h }; },
+    hitTest:(x,y)=>{ for(let i=0;i<enemies.length;i++){const a=EDIT_MODES[7].getAABB(i); if(x>=a.x&&x<=a.x+a.w&&y>=a.y&&y<=a.y+a.h) return i;} return -1; },
+    drawOutline:(i,sel)=>{ const a=EDIT_MODES[7].getAABB(i); strokeRectSel(a.x,a.y,a.w,a.h,sel); },
+    onDelete:(i)=>{ enemies.splice(i,1); }
+  }
+];
+
+function editorKeyHandler(e) {
+  const mode = EDIT_MODES[editor.modeIndex];
+  const idx = editor.selectedIndex;
+
+  if (e.ctrlKey && e.code === "KeyS") {
+    e.preventDefault();
+    saveToCodeEmbeddedHTML();
+    return;
+  }
+
+  if (e.code === "Tab") { e.preventDefault(); editor.modeIndex = (editor.modeIndex + 1) % EDIT_MODES.length; editor.selectedIndex = -1; return; }
+  const digitToMode = { Digit1:0,Digit2:1,Digit3:2,Digit4:3,Digit5:4,Digit6:5,Digit7:6,Digit8:7 };
+  if (digitToMode[e.code] !== undefined) { editor.modeIndex = digitToMode[e.code]; editor.selectedIndex = -1; return; }
+
+  if (e.code === "KeyT" && gameStarted) { teleportToMouse(); return; }
+  if (e.code === "KeyP") { saveEditorState(); editor.flashSaved = 30; return; }
+  if ((e.code === "Delete" || e.code === "Backspace") && idx >= 0) { if (mode.onDelete) mode.onDelete(idx); editor.selectedIndex = -1; return; }
+
+  if (idx < 0) return;
+
+  const step = e.shiftKey ? 50 : (e.ctrlKey ? 1 : 10);
+
+  if (mode.key === 'ladders') {
+    const l = ladders[idx];
+    if (e.code === "KeyL") { editor.ladderLockHeight = !editor.ladderLockHeight; return; }
+    if (e.code === "KeyA") { l.x = Math.max(0, l.x - step); rebuildGroundAndPlatforms(); return; }
+    if (e.code === "KeyD") { l.x = Math.min(VIRTUAL_WIDTH - l.w, l.x + step); rebuildGroundAndPlatforms(); return; }
+    const g = resolveLadderGeometry(l);
+    if (editor.ladderLockHeight) {
+      if (e.code === "KeyW" || e.code === "ArrowUp")   { l.yOffset = (l.yOffset||0) - step; ensureBottomY(l); l.bottom.value = getBottomYValue(l) - step; return; }
+      if (e.code === "KeyS" || e.code === "ArrowDown") { l.yOffset = (l.yOffset||0) + step; ensureBottomY(l); l.bottom.value = getBottomYValue(l) + step; return; }
+    }
+    if (e.code === "KeyW") { l.yOffset = (l.yOffset||0) - step; return; }
+    if (e.code === "KeyS") { l.yOffset = (l.yOffset||0) + step; return; }
+    if (e.code === "ArrowUp")   { ensureBottomY(l); l.bottom.value = getBottomYValue(l) - step; return; }
+    if (e.code === "ArrowDown") { ensureBottomY(l); l.bottom.value = getBottomYValue(l) + step; return; }
+    if (e.code === "KeyI") { l.yOffset = (l.yOffset||0) - step; ensureBottomY(l); l.bottom.value = getBottomYValue(l) + step; return; }
+    if (e.code === "KeyK") {
+      const newTop = g.yTop + step; const newBottom = (ensureBottomY(l), getBottomYValue(l) - step);
+      const newH = Math.max(10, newBottom - newTop);
+      if (newH >= 40) { l.yOffset = (l.yOffset||0) + step; l.bottom.value = newBottom; }
+      return;
+    }
+    if (e.code === "KeyY") { l.bottom = { type: "y", value: resolveLadderGeometry(l).yBottom }; return; }
+    if (e.code === "KeyG") { l.bottom = { type: "ground" }; rebuildGroundAndPlatforms(); return; }
+  }
+  else if (mode.key === 'floats') {
+    const o = floatingDefs[idx];
+    if (e.code === "KeyA") o.x = Math.max(0, o.x - step);
+    if (e.code === "KeyD") o.x = Math.min(VIRTUAL_WIDTH - o.w, o.x + step);
+    if (e.code === "KeyW") o.yOffset = (o.yOffset||0) - step;
+    if (e.code === "KeyS") o.yOffset = (o.yOffset||0) + step;
+    if (e.code === "KeyQ") o.w = Math.max(10, o.w - step);
+    if (e.code === "KeyE") o.w = Math.min(VIRTUAL_WIDTH, o.w + step);
+    if (e.code === "KeyZ") o.h = Math.max(5, (o.h||25) - step);
+    if (e.code === "KeyX") o.h = Math.min(1000, (o.h||25) + step);
+    buildPlatforms();
+  }
+  else if (mode.key === 'ground') {
+    const g = groundSegments[idx];
+    if (e.code === "KeyA") g.x = Math.max(0, g.x - step);
+    if (e.code === "KeyD") g.x = Math.min(VIRTUAL_WIDTH - g.w, g.x + step);
+    if (e.code === "KeyQ") g.w = Math.max(0, g.w - step);
+    if (e.code === "KeyE") g.w = Math.min(VIRTUAL_WIDTH - g.x, g.w + step);
+    if (e.code === "KeyW") g.yOffset = (g.yOffset||0) - step;
+    if (e.code === "KeyS") g.yOffset = (g.yOffset||0) + step;
+    buildPlatforms();
+  }
+  else if (mode.key === 'water' || mode.key === 'lava' || mode.key === 'spikes') {
+    const arr = mode.key==='water'?waterZones:(mode.key==='lava'?lavaZones:spikes);
+    const o = arr[idx];
+    if (e.code === "KeyA") o.x = Math.max(0, o.x - step);
+    if (e.code === "KeyD") o.x = Math.min(VIRTUAL_WIDTH - o.w, o.x + step);
+    if (e.code === "KeyW") o.yOffset = (o.yOffset||0) - step;
+    if (e.code === "KeyS") o.yOffset = (o.yOffset||0) + step;
+    if (mode.key !== 'spikes') {
+      if (e.code === "KeyQ") o.w = Math.max(10, o.w - step);
+      if (e.code === "KeyE") o.w = Math.min(VIRTUAL_WIDTH, o.w + step);
+      if (e.code === "KeyZ") o.h = Math.max(5, o.h - step);
+      if (e.code === "KeyX") o.h = Math.min(1000, o.h + step);
+    }
+  }
+  else if (mode.key === 'pickups') {
+    const o = pickups[idx];
+    if (e.code === "KeyA") o.x = Math.max(0, o.x - step);
+    if (e.code === "KeyD") o.x = Math.min(VIRTUAL_WIDTH - o.w, o.x + step);
+    if (e.code === "KeyW") o.yOffset = (o.yOffset||0) - step;
+    if (e.code === "KeyS") o.yOffset = (o.yOffset||0) + step;
+    if (e.code === "KeyQ") o.w = Math.max(10, o.w - step);
+    if (e.code === "KeyE") o.w = Math.min(200, o.w + step);
+    if (e.code === "KeyZ") o.h = Math.max(10, o.h - step);
+    if (e.code === "KeyX") o.h = Math.min(200, o.h + step);
+  }
+  else if (mode.key === 'enemies') {
+    const eobj = enemies[idx];
+    if (e.code === "KeyA") eobj.x = Math.max(0, eobj.x - step);
+    if (e.code === "KeyD") eobj.x = Math.min(VIRTUAL_WIDTH - eobj.w, eobj.x + step);
+    if (e.code === "KeyW") eobj.y = eobj.y - step;
+    if (e.code === "KeyS") eobj.y = eobj.y + step;
+    if (e.code === "KeyQ") eobj.w = Math.max(10, eobj.w - step);
+    if (e.code === "KeyE") eobj.w = Math.min(1000, eobj.w + step);
+    if (e.code === "KeyZ") eobj.h = Math.max(10, eobj.h - step);
+    if (e.code === "KeyX") eobj.h = Math.min(1000, eobj.h + step);
+  }
+}
+
+function drawEditorOverlay() {
+  if (!editor.enabled) return;
+
+  ctx.save();
+  ctx.resetTransform();
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = "rgba(0,0,0,0.6)";
+  const panelW = 1200, panelH = 250;
+  ctx.fillRect(20, 60, panelW, panelH);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "16px Arial";
+  ctx.textAlign = "left";
+
+  const mode = EDIT_MODES[editor.modeIndex];
+  ctx.fillText(`EDITOR (F3) — Режим: ${mode.name} | TAB / 1..8`, 30, 82);
+  ctx.fillText("A/D: X | W/S: Y | Q/E: Width | Z/X: Height | Ctrl=1px | без=10px | Shift=50px | Delete: изтриване", 30, 104);
+  ctx.fillText("T: телепорт до мишката | P: Save (LocalStorage) | Ctrl+S: Save в КОД (.html с EMBEDDED_STATE)", 30, 126);
+  if (mode.key === 'ladders') ctx.fillText("Стълби: ↑/↓ долен край | I/K симетрично | L: lock height | Y freeze | G ground", 30, 148);
+  if (mode.key === 'enemies') ctx.fillText("Врагове: Q/E ширина | Z/X височина (размерът влияе и на колизиите)", 30, 170);
+  ctx.fillText(`Избран елемент: ${editor.selectedIndex >= 0 ? ('#'+(editor.selectedIndex+1)+' / '+mode.count()) : '— (клик за селекция)'}`, 30, 194);
+  if (editor.flashSaved > 0) { ctx.fillStyle = "#8eff8e"; ctx.fillText("Записано (P) — LocalStorage", 30, 50); editor.flashSaved--; }
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(0, camY);
+  for (let i=0;i<mode.count();i++) mode.drawOutline(i, i===editor.selectedIndex);
+  ctx.restore();
+}
+
+// =====================
+// TELEPORT + SAVE/LOAD
+// =====================
+function teleportToMouse() {
+  const worldX = lastMouse.x;
+  const worldY = lastMouse.y - camY;
+  player.x = clamp(worldX - player.w/2, 0, VIRTUAL_WIDTH - player.w);
+  player.y = clamp(worldY - player.h/2, -2000, levelY(LEVELS-1) + 800);
+  player.vx = 0; player.vy = 0;
+}
+
+const LS = {
+  ladders: "auto_ladders_v1",
+  floats:  "auto_floats_v1",
+  ground:  "auto_ground_v1",
+  water:   "auto_water_v1",
+  lava:    "auto_lava_v1",
+  spikes:  "auto_spikes_v1",
+  pickups: "auto_pickups_v1",
+  enemies: "auto_enemies_v1"
+};
+
+function saveEditorState() {
+  try {
+    const L = ladders.map(l => ({
+      fromLevel:l.fromLevel, toLevel:l.toLevel, x:Math.round(l.x), w:l.w,
+      yOffset: l.yOffset||0,
+      bottom: l.bottom && l.bottom.type==="y" ? {type:"y", value: Math.round((typeof l.bottom.value==='function')?l.bottom.value():l.bottom.value)} : {type:"ground"}
+    }));
+    localStorage.setItem(LS.ladders, JSON.stringify(L));
+
+    const F = floatingDefs.map(p => ({ x:Math.round(p.x), w:Math.round(p.w), h:Math.round(p.h||25), yAbs: Math.round(getPlatY(p)) }));
+    localStorage.setItem(LS.floats, JSON.stringify(F));
+
+    const G = groundSegments.map(g => ({ x:Math.round(g.x), w:Math.round(g.w), h:Math.round(g.h), yAbs: Math.round(getPlatY(g)), level:g.level??null }));
+    localStorage.setItem(LS.ground, JSON.stringify(G));
+
+    const arrTo = arr => arr.map(o => ({ x:Math.round(o.x), w:Math.round(o.w), h:Math.round(o.h), yAbs:Math.round(getY(o)) }));
+    localStorage.setItem(LS.water,  JSON.stringify(arrTo(waterZones)));
+    localStorage.setItem(LS.lava,   JSON.stringify(arrTo(lavaZones)));
+    localStorage.setItem(LS.spikes, JSON.stringify(arrTo(spikes)));
+
+    const P = pickups.map(o => ({ type:o.type, x:Math.round(o.x), w:o.w, h:o.h, yAbs:Math.round(getY(o)), taken:false }));
+    localStorage.setItem(LS.pickups, JSON.stringify(P));
+
+    const E = enemies.map(e => ({ x:Math.round(e.x), y:Math.round(e.y), w:e.w, h:e.h, type:e.type, minX:e.minX, maxX:e.maxX }));
+    localStorage.setItem(LS.enemies, JSON.stringify(E));
+  } catch(e) { console.warn("Save failed:", e); }
+}
+
+function loadEditorState() {
+  try {
+    const rawL = localStorage.getItem(LS.ladders);
+    if (rawL) {
+      const arr = JSON.parse(rawL);
+      if (Array.isArray(arr) && arr.length === ladders.length) {
+        for (let i=0;i<arr.length;i++) {
+          const s=arr[i], l=ladders[i];
+          l.x = s.x ?? l.x; l.w = s.w ?? l.w; l.yOffset = s.yOffset||0;
+          if (s.bottom && s.bottom.type==="y" && typeof s.bottom.value==="number") l.bottom={type:"y", value:s.bottom.value};
+          else l.bottom = {type:"ground"};
+        }
+      }
+    }
+    const rawF = localStorage.getItem(LS.floats);
+    if (rawF) {
+      const arr = JSON.parse(rawF);
+      if (Array.isArray(arr)) {
+        floatingDefs.length = 0;
+        for (const s of arr) floatingDefs.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h });
+      }
+    }
+    const rawG = localStorage.getItem(LS.ground);
+    if (rawG) {
+      const arr = JSON.parse(rawG);
+      if (Array.isArray(arr)) {
+        groundSegments.length = 0;
+        for (const s of arr) groundSegments.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h, level:s.level??null });
+      }
+    }
+    function loadArr(key, target) {
+      const raw = localStorage.getItem(key);
+      if (!raw) return;
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) { target.length=0; for (const s of arr) target.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h }); }
+    }
+    loadArr(LS.water, waterZones);
+    loadArr(LS.lava,  lavaZones);
+    loadArr(LS.spikes,spikes);
+
+    const rawP = localStorage.getItem(LS.pickups);
+    if (rawP) {
+      const arr = JSON.parse(rawP);
+      if (Array.isArray(arr)) {
+        pickups.length = 0;
+        for (const s of arr) pickups.push({ type:s.type, x:s.x, y:()=>s.yAbs, w:s.w, h:s.h, taken:false });
+      }
+    }
+    const rawE = localStorage.getItem(LS.enemies);
+    if (rawE) {
+      const arr = JSON.parse(rawE);
+      if (Array.isArray(arr) && arr.length === enemies.length) {
+        for (let i=0;i<arr.length;i++) {
+          const s=arr[i], e=enemies[i];
+          e.x = s.x ?? e.x; e.y = s.y ?? e.y; e.w = s.w ?? e.w; e.h = s.h ?? e.h;
+          e.type = s.type ?? e.type; e.minX = s.minX ?? e.minX; e.maxX = s.maxX ?? e.maxX;
+        }
+      }
+    }
+  } catch(e) { console.warn("Load failed:", e); }
+}
+
+// ========= EMBED: сериализация / десериализация / зареждане =========
+function captureStateForEmbed() {
+  const ladd = ladders.map(l => {
+    const bottom = l.bottom && l.bottom.type==="y"
+      ? { type:"y", value: (typeof l.bottom.value==='function') ? l.bottom.value() : l.bottom.value }
+      : { type:"ground" };
+    return { fromLevel:l.fromLevel, toLevel:l.toLevel, x:l.x, w:l.w, yOffset:l.yOffset||0, bottom };
+  });
+  const floats = floatingDefs.map(p => ({ x:p.x, w:p.w, h:p.h||25, yAbs: getPlatY(p) }));
+  const ground = groundSegments.map(g => ({ x:g.x, w:g.w, h:g.h, yAbs: getPlatY(g), level:g.level??null }));
+  const toArr = arr => arr.map(o => ({ x:o.x, w:o.w, h:o.h, yAbs: getY(o) }));
+  const water = toArr(waterZones), lava = toArr(lavaZones), spikesA = toArr(spikes);
+  const picks = pickups.map(o => ({ type:o.type, x:o.x, w:o.w, h:o.h, yAbs:getY(o) }));
+  const ens = enemies.map(e => ({ x:e.x, y:e.y, w:e.w, h:e.h, type:e.type, minX:e.minX, maxX:e.maxX }));
+  return { ladders:ladd, floats, ground, water, lava, spikes:spikesA, pickups:picks, enemies:ens };
+}
+function applyStateObject(st) {
+  if (!st || typeof st!=='object') return;
+  if (Array.isArray(st.ladders)) {
+    for (let i=0;i<Math.min(ladders.length, st.ladders.length); i++) {
+      const s = st.ladders[i], l = ladders[i];
+      l.x = s.x ?? l.x; l.w = s.w ?? l.w; l.yOffset = s.yOffset||0;
+      if (s.bottom && s.bottom.type==="y" && typeof s.bottom.value==="number") l.bottom = { type:"y", value:s.bottom.value };
+      else l.bottom = { type:"ground" };
+    }
+  }
+  if (Array.isArray(st.floats)) {
+    floatingDefs.length = 0;
+    for (const s of st.floats) floatingDefs.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h });
+  }
+  if (Array.isArray(st.ground)) {
+    groundSegments.length = 0;
+    for (const s of st.ground) groundSegments.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h, level:s.level??null });
+  }
+  function loadArr(src, target) {
+    if (!Array.isArray(src)) return;
+    target.length = 0;
+    for (const s of src) target.push({ x:s.x, y:()=>s.yAbs, w:s.w, h:s.h });
+  }
+  loadArr(st.water,  waterZones);
+  loadArr(st.lava,   lavaZones);
+  loadArr(st.spikes, spikes);
+
+  if (Array.isArray(st.pickups)) {
+    pickups.length = 0;
+    for (const s of st.pickups) pickups.push({ type:s.type, x:s.x, y:()=>s.yAbs, w:s.w, h:s.h, taken:false });
+  }
+  if (Array.isArray(st.enemies) && st.enemies.length === enemies.length) {
+    for (let i=0;i<st.enemies.length;i++) {
+      const s=st.enemies[i], e=enemies[i];
+      e.x = s.x ?? e.x; e.y = s.y ?? e.y; e.w = s.w ?? e.w; e.h = s.h ?? e.h;
+      e.type = s.type ?? e.type; e.minX = s.minX ?? e.minX; e.maxX = s.maxX ?? e.maxX;
+    }
+  }
+}
+function loadEmbeddedOrLS() {
+  if (typeof EMBEDDED_STATE === 'object' && EMBEDDED_STATE) applyStateObject(EMBEDDED_STATE);
+  else loadEditorState();
+}
+async function saveToCodeEmbeddedHTML() {
+  const state = captureStateForEmbed();
+  const json = JSON.stringify(state, null, 2);
+  const html = document.documentElement.outerHTML;
+  const START = "/* == EMBEDDED_STATE_START ==";
+  const END   = "== EMBEDDED_STATE_END == */";
+  const startIdx = html.indexOf(START);
+  const endIdx   = html.indexOf(END);
+  if (startIdx === -1 || endIdx === -1) { alert("Не открих маркерите EMBEDDED_STATE_START/END в HTML-а."); return; }
+
+  const before = html.slice(0, startIdx);
+  const after  = html.slice(endIdx + END.length);
+  const embedBlock = `${START}
+const EMBEDDED_STATE = ${json};
+${END}`;
+  const newHtml = before + embedBlock + after;
+
+  try {
+    if ('showSaveFilePicker' in window) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: 'dungeon_embedded.html',
+        types: [{ description: 'HTML', accept: { 'text/html': ['.html', '.htm'] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(newHtml);
+      await writable.close();
+      alert("Записано като dungeon_embedded.html (вградено ниво).");
+      return;
+    }
+  } catch(e){ console.warn("File picker:", e); }
+
+  const blob = new Blob([newHtml], { type: 'text/html' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'dungeon_embedded.html';
+  document.body.appendChild(a);
+  a.click();
+  URL.revokeObjectURL(a.href);
+  a.remove();
+  alert("Свалих файл dungeon_embedded.html с вградено ниво.");
+}
+
+function rebuildGroundAndPlatforms() { rebuildGroundSegmentsFromLadders(); buildPlatforms(); }
+
+loadEmbeddedOrLS();
+buildPlatforms();
+
+// =====================
+// UPDATE
+// =====================
+function update() {
+  if (!gameStarted) return;
+
+  // ✅ ако печелиш — freeze gameplay
+  if (gameWon) return;
+
+  if (dead) {
+    deadTimer--;
+    if (deadTimer <= 0) resetAfterDeath();
+    for (const e of enemies) if (e.alive) updateEnemy(e);
+
+    for (let i = bossBullets.length - 1; i >= 0; i--) {
+      const b = bossBullets[i];
+      b.x += b.vx;
+      b.y += b.vy;
+      b.life--;
+      if (b.life <= 0) bossBullets.splice(i, 1);
+    }
+    return;
+  }
+
+  // смяна форми
+  const xDown = !!keys["KeyX"];
+  if (xDown && !xWasDown) cycleUnlockedForm();
+  xWasDown = xDown;
+
+  // ladders detect — използваме хитбокса
+  player.onLadder = false;
+  let currentLadder = null;
+  const pboxDetect = getPlayerAABB();
+  for (const l of ladders) {
+    const g = resolveLadderGeometry(l);
+    const ladderGrab = { x: l.x - LADDER_GRAB_EXTRA_X, y: g.yTop, w: l.w + LADDER_GRAB_EXTRA_X*2, h: g.h };
+    if (collide(pboxDetect, ladderGrab)) {
+      player.onLadder = true;
+      currentLadder = { x:l.x, w:l.w, yTop:g.yTop, yBottom:g.yBottom };
+      const ladderCenter = l.x + l.w/2;
+      const playerCenter = pboxDetect.x + pboxDetect.w/2;
+      player.x += (ladderCenter - playerCenter) * 0.2;
+      break;
+    }
+  }
+
+  // BOSS ACTIVATE (на ниво 10)
+  const playerLevel = getPlayerLevel();
+  if (!boss.defeated && playerLevel >= 10) boss.active = true;
+
+  // BOSS UPDATE
+  if (boss.active && !boss.defeated) {
+    boss.x += boss.vx;
+    if (boss.x < boss.arena.minX) { boss.x = boss.arena.minX; boss.vx = Math.abs(boss.vx); }
+    if (boss.x + boss.w > boss.arena.maxX) { boss.x = boss.arena.maxX - boss.w; boss.vx = -Math.abs(boss.vx); }
+
+    if (boss.shootCD > 0) boss.shootCD--;
+    if (boss.shootCD === 0) {
+      const bx = boss.x + boss.w / 2;
+      const by = getY(boss) + boss.h / 2;
+
+      const pbox = getPlayerAABB();
+      const px = pbox.x + pbox.w / 2;
+      const py = pbox.y + pbox.h / 2;
+
+      const dx = px - bx;
+      const dy = py - by;
+      const len = Math.max(0.0001, Math.hypot(dx, dy));
+
+      bossBullets.push({
+        x: bx,
+        y: by,
+        vx: (dx / len) * BOSS_BULLET_SPEED,
+        vy: (dy / len) * BOSS_BULLET_SPEED,
+        life: 240
+      });
+
+      boss.shootCD = boss.shootEvery;
+    }
+  }
+
+  // вода забавя
+  player.speed = player.baseSpeed;
+  let pbox = getPlayerAABB();
+  for (const wz of waterZones) {
+    const w = { x:wz.x, y:getY(wz), w:wz.w, h:wz.h };
+    if (collide(pbox, w)) { player.speed = player.baseSpeed * 0.45; break; }
+  }
+
+  // движение
+  player.vx = 0;
+  if (keys["ArrowLeft"])  player.vx = -player.speed;
+  if (keys["ArrowRight"]) player.vx =  player.speed;
+  if (player.vx > 0) player.facing = 1;
+  if (player.vx < 0) player.facing = -1;
+
+  // скок
+  if (keys["ArrowUp"] && player.onGround && !player.onLadder) {
+    player.vy = -player.jump; player.onGround = false;
+  }
+
+  // катерене / гравитация
+  if (player.onLadder) {
+    player.vy = 0;
+    if (keys["ArrowUp"])   player.y -= player.speed;
+    if (keys["ArrowDown"]) player.y += player.speed;
+  } else {
+    player.vy += gravity;
+  }
+
+  // стрелба
+  if (shootCooldown > 0) shootCooldown--;
+  const f = getCurrentForm();
+  if (f.canShoot && keys["Space"] && shootCooldown === 0) {
+    const dir = player.facing || 1;
+    bullets.push({ x: player.x + player.w/2, y: player.y + player.h/2 + 40, vx: BULLET_SPEED * dir, dir, life: 160 });
+    shootCooldown = 50;
+    playSfx("shoot", 1.0);
+  }
+
+  // X колизии — с хитбокс
+  player.x += player.vx;
+  pbox = getPlayerAABB();
+  for (const p of platforms) {
+    const plat = { x: p.x, y: getPlatY(p), w: p.w, h: p.h };
+    if (currentLadder && platformOverlapsLadderStrip(plat, currentLadder)) continue;
+    if (collide(pbox, plat)) {
+      if (player.vx > 0) player.x = plat.x - (HITBOX.insetX + pbox.w);
+      else if (player.vx < 0) player.x = plat.x + plat.w - HITBOX.insetX;
+      pbox = getPlayerAABB();
+    }
+  }
+
+  // Y колизии — с хитбокс
+  player.y += player.vy;
+  player.onGround = false;
+  pbox = getPlayerAABB();
+  for (const p of platforms) {
+    const plat = { x: p.x, y: getPlatY(p), w: p.w, h: p.h };
+    if (currentLadder && platformOverlapsLadderStrip(plat, currentLadder)) continue;
+    if (collide(pbox, plat)) {
+      if (player.vy > 0) {
+        const hbH = pbox.h;
+        player.y = plat.y - (HITBOX.insetTop + hbH);
+        player.vy = 0; player.onGround = true;
+      } else if (player.vy < 0) {
+        player.y = plat.y + plat.h - HITBOX.insetTop;
+        player.vy = 0;
+      }
+      pbox = getPlayerAABB();
+    }
+  }
+  if (player.onGround) player.y = Math.round(player.y);
+
+  // SFX: стъпки
+  if (!dead && player.onGround && !player.onLadder && Math.abs(player.vx) > 0.1) {
+    const base = 26;
+    const stepInterval = Math.max(8, Math.round(base - player.speed * 2));
+    if (footstepTimer <= 0) {
+      playSfx("step", 0.45);
+      footstepTimer = stepInterval;
+    } else {
+      footstepTimer--;
+    }
+  } else {
+    footstepTimer = 0;
+  }
+
+  // pickups
+  pbox = getPlayerAABB();
+  for (const it of pickups) {
+    if (it.taken) continue;
+    const obj = { x: it.x, y: getY(it), w: it.w, h: it.h };
+    if (collide(pbox, obj)) {
+      it.taken = true; unlocked[it.type] = true;
+      if (currentFormName === "black") applyFormByName(it.type);
+    }
+  }
+
+  // ✅ NEW: взимане на drop маската -> WIN
+  if (bossDrop.active && !bossDrop.taken && boss.defeated && !gameWon) {
+    const pbox2 = getPlayerAABB();
+    const dropRect = { x: bossDrop.x, y: bossDrop.y, w: bossDrop.w, h: bossDrop.h };
+    if (collide(pbox2, dropRect)) {
+      bossDrop.taken = true;
+      gameWon = true;
+    }
+  }
+
+  // опасности
+  pbox = getPlayerAABB();
+  for (const lz of lavaZones) {
+    const lava = { x:lz.x, y:getY(lz), w:lz.w, h:lz.h };
+    if (collide(pbox, lava)) { killPlayer(); break; }
+  }
+  if (!dead) {
+    for (const s of spikes) {
+      const sp={x:s.x,y:getY(s),w:s.w,h:s.h};
+      if (collide(pbox, sp)) { killPlayer(); break; }
+    }
+  }
+
+  // куршуми (играч) + hit boss
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.x += b.vx;
+    b.life--;
+
+    const bb = { x:b.x - BULLET_SIZE/2, y:b.y - BULLET_SIZE/2, w:BULLET_SIZE, h:BULLET_SIZE };
+
+    // hit boss
+    let hitBoss = false;
+    if (boss.active && !boss.defeated) {
+      const bossRect = { x: boss.x, y: getY(boss), w: boss.w, h: boss.h };
+      if (collide(bb, bossRect)) {
+        hitBoss = true;
+        boss.hp -= 1;
+        if (boss.hp <= 0) {
+          boss.hp = 0;
+          boss.defeated = true;
+          boss.active = false;
+          bossBullets.length = 0;
+
+          // ✅ DROP MASK (пада на земята)
+          bossDrop.active = true;
+          bossDrop.taken = false;
+          bossDrop.x = boss.x + boss.w / 2 - bossDrop.w / 2;
+          bossDrop.y = levelY(10) - bossDrop.h - 6;
+        }
+      }
+    }
+
+    // wall
+    let hitWall = false;
+    for (const p of platforms) {
+      const plat={x:p.x,y:getPlatY(p),w:p.w,h:p.h};
+      if (collide(bb, plat)) { hitWall = true; break; }
+    }
+
+    // enemies
+    let hitEnemy = false;
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      if (collide(bb, e)) {
+        hitEnemy = true;
+        e.hp--;
+        if (e.hp <= 0) e.alive = false;
+        break;
+      }
+    }
+
+    if (b.life <= 0 || hitWall || hitEnemy || hitBoss || b.x < -50 || b.x > VIRTUAL_WIDTH + 50) bullets.splice(i, 1);
+  }
+
+  // boss bullets update + hit player
+  const pboxHit = getPlayerAABB();
+  for (let i = bossBullets.length - 1; i >= 0; i--) {
+    const b = bossBullets[i];
+    b.x += b.vx;
+    b.y += b.vy;
+    b.life--;
+
+    const bb = { x: b.x - BOSS_BULLET_SIZE/2, y: b.y - BOSS_BULLET_SIZE/2, w: BOSS_BULLET_SIZE, h: BOSS_BULLET_SIZE };
+
+    let hitWall = false;
+    for (const p of platforms) {
+      const plat = { x: p.x, y: getPlatY(p), w: p.w, h: p.h };
+      if (collide(bb, plat)) { hitWall = true; break; }
+    }
+
+    if (!dead && collide(bb, pboxHit)) {
+      lastDeathCause = 'boss';
+      killPlayer();
+      bossBullets.splice(i, 1);
+      continue;
+    }
+
+    if (b.life <= 0 || hitWall || b.x < -200 || b.x > VIRTUAL_WIDTH + 200 || b.y < -3000 || b.y > levelY(LEVELS-1) + 3000) {
+      bossBullets.splice(i, 1);
+    }
+  }
+
+  // врагове
+  for (const e of enemies) if (e.alive) updateEnemy(e);
+
+  // контакт с враг
+  pbox = getPlayerAABB();
+  for (const e of enemies) if (e.alive && collide(pbox, e)) { killPlayer(); break; }
+
+  // touch boss => death
+  if (!dead && boss.active && !boss.defeated) {
+    const bossRect = { x: boss.x, y: getY(boss), w: boss.w, h: boss.h };
+    if (collide(getPlayerAABB(), bossRect)) {
+      lastDeathCause = 'boss';
+      killPlayer();
+    }
+  }
+
+  // граници
+  player.x = clamp(player.x, 0, VIRTUAL_WIDTH - player.w);
+  player.y = clamp(player.y, -2000, levelY(LEVELS-1) + 800);
+}
+
+// =====================
+// DRAW
+// =====================
+function draw() {
+  ctx.clearRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+
+  if (!gameStarted) {
+    if (bgPattern) { ctx.save(); ctx.fillStyle = bgPattern; ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT); ctx.restore(); }
+    ctx.fillStyle = "rgba(0,0,0,0.75)"; ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+
+    ctx.fillStyle = "#fff"; ctx.font = "72px Arial"; ctx.textAlign = "center";
+    ctx.fillText("DUNGEON", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2 - 120);
+    ctx.font = "22px Arial";
+    ctx.fillText("X: смяна форми (само отключени) | SPACE: стрелба (Green)", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2 - 60);
+
+    ctx.fillStyle = "#2b2b2b"; ctx.fillRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.strokeRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h);
+    ctx.fillStyle = "#fff"; ctx.font = "36px Arial"; ctx.fillText("START", VIRTUAL_WIDTH/2, startBtn.y + 52);
+    ctx.textAlign = "left";
+    return;
+  }
+
+  ctx.save();
+
+  const targetCamY = Math.min(0, VIRTUAL_HEIGHT / 2 - player.y);
+  camY = Math.min(camY, targetCamY);
+  ctx.translate(0, camY);
+
+  const worldTop = -2000;
+  const worldBottom = levelY(LEVELS-1) + 1200;
+  if (bgPattern) { ctx.save(); ctx.fillStyle = bgPattern; ctx.fillRect(0, worldTop, VIRTUAL_WIDTH, worldBottom - worldTop); ctx.restore(); }
+  else { ctx.fillStyle = "#111"; ctx.fillRect(0, worldTop, VIRTUAL_WIDTH, worldBottom - worldTop); }
+
+  // платформи (auto tiles)
+  for (const p of platforms) {
+    const py = getPlatY(p);
+    const isWall = (p.w === 10);
+    if (isWall && tileWall) drawTile(tileWall, p.x, py, p.w, p.h);
+    else if (!isWall && tileGround) drawTile(tileGround, p.x, py, p.w, p.h);
+    else { ctx.fillStyle = "#777"; ctx.fillRect(p.x, py, p.w, p.h); }
+  }
+
+  // стълби
+  for (const l of ladders) {
+    const g = resolveLadderGeometry(l);
+    if (tileLadder) drawTile(tileLadder, l.x, g.yTop, l.w, g.h);
+    else { ctx.fillStyle = "#c9a24a"; ctx.fillRect(l.x, g.yTop, l.w, g.h); }
+  }
+
+  // опасности
+  drawHazards();
+
+  // пикапи
+  drawPickups();
+
+  // ✅ drop от боса
+  drawBossDrop();
+
+  // куршуми (играч)
+  for (const b of bullets) {
+    const img = images["bullet"];
+    if (img && imageReady["bullet"] && img.naturalWidth > 0) ctx.drawImage(img, b.x - 6, b.y - 6, 6 * 8, 6 * 8);
+    else { ctx.fillStyle = "#00ff88"; ctx.fillRect(b.x - 6, b.y - 6, 6 * 6, 6 * 6); }
+  }
+
+  // enemies
+  for (const e of enemies) if (e.alive) drawEnemy(e);
+
+  // boss
+  if (boss.active || boss.defeated) drawBoss();
+
+  // boss bullets с картинка
+  for (const b of bossBullets) {
+    const img = images["boss_bullet"];
+    if (img && imageReady["boss_bullet"] && img.naturalWidth > 0) {
+      ctx.drawImage(img, b.x - BOSS_BULLET_SIZE/2, b.y - BOSS_BULLET_SIZE/2, BOSS_BULLET_SIZE, BOSS_BULLET_SIZE);
+    } else {
+      ctx.fillStyle = "#ff00ff";
+      ctx.fillRect(b.x - BOSS_BULLET_SIZE/2, b.y - BOSS_BULLET_SIZE/2, BOSS_BULLET_SIZE, BOSS_BULLET_SIZE);
+    }
+  }
+
+  // player
+  drawPlayerParts();
+
+  // fog
+  drawLevelFog();
+
+  ctx.restore();
+
+  // редактор overlay
+  drawEditorOverlay();
+
+  // HUD
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.font = "18px Arial";
+  const u = (name)=> unlocked[name] ? "✓" : "✗";
+  ctx.fillText(`Form: ${currentFormName} | Unlocked: Blue ${u("blue")} Red ${u("red")} Green ${u("green")}`, 20, 30);
+
+  // BOSS HP BAR
+  if (boss.active && !boss.defeated) {
+    const barX = 20;
+    const barY = 50;
+    const barW = 420;
+    const barH = 18;
+
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(barX - 6, barY - 26, barW + 12, barH + 32);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "16px Arial";
+    ctx.fillText("BOSS", barX, barY - 8);
+
+    ctx.strokeStyle = "#ffffff";
+    ctx.strokeRect(barX, barY, barW, barH);
+
+    const pct = boss.hp / boss.hpMax;
+    ctx.fillStyle = "#ff2d2d";
+    ctx.fillRect(barX, barY, barW * pct, barH);
+  }
+
+  // ✅ подсказка след boss kill
+  if (boss.defeated && !gameWon) {
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(VIRTUAL_WIDTH/2 - 360, 80, 720, 70);
+    ctx.fillStyle = "#fff";
+    ctx.font = "24px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("Босът падна — вземи маската, за да спечелиш!", VIRTUAL_WIDTH/2, 125);
+    ctx.textAlign = "left";
+  }
+
+  // ✅ WIN overlay
+  if (gameWon) {
+    ctx.fillStyle = "rgba(0,0,0,0.75)";
+    ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    ctx.fillStyle = "#fff";
+    ctx.font = "80px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText("ПОБЕДА!", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2 - 20);
+    ctx.font = "28px Arial";
+    ctx.fillText("Натисни F5 за рестарт", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2 + 40);
+    ctx.textAlign = "left";
+  }
+
+  // BGM button
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(audioState.button.x, audioState.button.y, audioState.button.w, audioState.button.h);
+  ctx.strokeStyle = "#fff"; ctx.strokeRect(audioState.button.x, audioState.button.y, audioState.button.w, audioState.button.h);
+  ctx.fillStyle = "#fff"; ctx.font = "20px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(audioState.enabled ? "♫" : "🔇", audioState.button.x + audioState.button.w/2, audioState.button.y + audioState.button.h/2);
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+
+  if (dead) {
+    ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    ctx.fillStyle = "#fff"; ctx.font = "80px Arial"; ctx.textAlign = "center";
+    ctx.fillText("ТИ УМРЯ", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2);
+    ctx.font = "26px Arial";
+    ctx.fillText("Рестарт горе (цветовете остават)", VIRTUAL_WIDTH/2, VIRTUAL_HEIGHT/2 + 60);
+    ctx.textAlign = "left";
+  }
+}
+
+// =====================
+// LOOP
+// =====================
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
